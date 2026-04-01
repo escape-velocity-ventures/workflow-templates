@@ -64,6 +64,12 @@ on:
       github-token:
         description: 'GitHub token for registry authentication (optional — falls back to github.token)'
         required: false
+      registry-user:
+        description: 'Registry username for Gitea container registry'
+        required: false
+      registry-token:
+        description: 'Registry token for Gitea container registry'
+        required: false
 
 jobs:
   validate-platforms:
@@ -110,68 +116,49 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-        with:
-          platforms: ${{ inputs.platforms }}
+      # Docker CLI talks to Podman sidecar via Docker-compat socket.
+      # Docker Actions (setup-buildx, build-push-action) are incompatible with Podman.
+      - name: Compute image tag
+        id: sha
+        run: echo "tag=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to Container Registry
+      - name: Configure registry auth
         if: inputs.push && github.event_name != 'pull_request'
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ inputs.registry }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.github-token || github.token }}
+        run: |
+          mkdir -p ~/.docker
+          AUTH=$(echo -n "${{ secrets.registry-user }}:${{ secrets.registry-token }}" | base64)
+          REGISTRY="${{ inputs.registry }}"
+          # Also configure internal registry for push
+          INTERNAL="gitea.infrastructure.svc:3000"
+          echo "{\"auths\":{\"${REGISTRY}\":{\"auth\":\"${AUTH}\"},\"${INTERNAL}\":{\"auth\":\"${AUTH}\"}}}" > ~/.docker/config.json
 
-      - name: Extract metadata
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.FULL_IMAGE_NAME }}
-          tags: |
-            type=ref,event=branch
-            type=ref,event=pr
-            type=sha,prefix=
-            type=raw,value=latest,enable={{is_default_branch}}
-            ${{ inputs.extra-tags }}
-
-      - name: Build and push
+      - name: Build image
         id: build
-        uses: docker/build-push-action@v5
-        with:
-          context: ${{ inputs.context }}
-          file: ${{ inputs.dockerfile }}
-          platforms: ${{ inputs.platforms }}
-          push: ${{ inputs.push && github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+        run: |
+          INTERNAL_IMAGE="gitea.infrastructure.svc:3000/${{ inputs.registry-org }}/${{ inputs.image-name }}"
+          TAG="${{ steps.sha.outputs.tag }}"
+          docker build \
+            --tag "${INTERNAL_IMAGE}:${TAG}" \
+            --tag "${INTERNAL_IMAGE}:latest" \
+            -f ${{ inputs.dockerfile }} \
+            ${{ inputs.context }}
 
-      - name: Verify multi-arch manifest
+      - name: Push image
+        if: inputs.push && github.event_name != 'pull_request'
+        run: |
+          INTERNAL_IMAGE="gitea.infrastructure.svc:3000/${{ inputs.registry-org }}/${{ inputs.image-name }}"
+          TAG="${{ steps.sha.outputs.tag }}"
+          docker push "${INTERNAL_IMAGE}:${TAG}"
+          docker push "${INTERNAL_IMAGE}:latest"
+
+      - name: Build summary
         if: inputs.push && github.event_name != 'pull_request'
         run: |
           echo "## Image Build Summary" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "### Tags Pushed" >> $GITHUB_STEP_SUMMARY
-          echo '```' >> $GITHUB_STEP_SUMMARY
-          echo "${{ steps.meta.outputs.tags }}" >> $GITHUB_STEP_SUMMARY
-          echo '```' >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-
-          # Verify manifest includes expected platforms
-          echo "### Platform Verification" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "Verifying ${{ env.FULL_IMAGE_NAME }}:latest includes all platforms..." >> $GITHUB_STEP_SUMMARY
-
-          # Note: This verification runs after push, so manifest should be available
-          if docker manifest inspect ${{ env.FULL_IMAGE_NAME }}:latest > /dev/null 2>&1; then
-            echo "✅ Manifest accessible" >> $GITHUB_STEP_SUMMARY
-          else
-            echo "⚠️ Could not verify manifest (may require authentication)" >> $GITHUB_STEP_SUMMARY
+          echo "- gitea.infrastructure.svc:3000/${{ inputs.registry-org }}/${{ inputs.image-name }}:${{ steps.sha.outputs.tag }}" >> $GITHUB_STEP_SUMMARY
+          echo "- gitea.infrastructure.svc:3000/${{ inputs.registry-org }}/${{ inputs.image-name }}:latest" >> $GITHUB_STEP_SUMMARY
           fi
 
     outputs:
