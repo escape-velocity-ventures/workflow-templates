@@ -357,6 +357,11 @@ jobs:
           # TinkerBelle), so it fails closed on any version skew: re-check the
           # version right before the PUT, and require exactly read+1 after.
           V=$(echo "$CURRENT_CONFIG" | jq -r '.result.version')
+          # A missing/null version compares equal to itself below, so the PUT
+          # would go out unchecked: refuse BEFORE writing (Cybill on #5/#1036).
+          case "$V" in
+            ''|*[!0-9]*) echo "::error::Tunnel config has no integer version ('$V'); refusing to write (TinkerBelle-n740c)."; exit 1 ;;
+          esac
           V_NOW=$(curl -s -X GET \
             "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/cfd_tunnel/$TUNNEL_ID/configurations" \
             -H "Authorization: Bearer $CF_API_TOKEN" \
@@ -565,6 +570,11 @@ jobs:
           # TinkerBelle), so it fails closed on any version skew: re-check the
           # version right before the PUT, and require exactly read+1 after.
           V=$(echo "$CURRENT_CONFIG" | jq -r '.result.version')
+          # A missing/null version compares equal to itself below, so the PUT
+          # would go out unchecked: refuse BEFORE writing (Cybill on #5/#1036).
+          case "$V" in
+            ''|*[!0-9]*) echo "::error::Tunnel config has no integer version ('$V'); refusing to write (TinkerBelle-n740c)."; exit 1 ;;
+          esac
           V_NOW=$(curl -s -X GET \
             "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/cfd_tunnel/$TUNNEL_ID/configurations" \
             -H "Authorization: Bearer $CF_API_TOKEN" \
