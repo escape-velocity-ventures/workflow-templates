@@ -328,7 +328,9 @@ jobs:
             --arg prod_host "$PRODUCTION_HOSTNAME" \
             --arg preview_host "$PREVIEW_HOSTNAME" '
             .result.config.ingress |= map(
-              if .hostname == $prod_host then
+              if (.service | startswith("http_status:")) then
+                .
+              elif .hostname == $prod_host then
                 .service = $prod_svc
               elif .hostname == $preview_host then
                 .service = $preview_svc
@@ -337,6 +339,16 @@ jobs:
               end
             ) | .result.config
           ')
+
+          # EDGE PATH BLOCKS (TinkerBelle-n740c). A rule answered by the edge
+          # (http_status:NNN, e.g. a 403 path block ahead of a host's route)
+          # shares the hostname but is never repointed (the map above skips it).
+          # Fail closed if the payload would drop or alter any live edge block.
+          DROPPED=$(jq -n --argjson cur "$CURRENT_CONFIG" --argjson new "$NEW_CONFIG" '[$cur.result.config.ingress[] | select(.hostname and .path and (.service | startswith("http_status:")))] - [$new.ingress[]] | length')
+          if [ "${DROPPED:-1}" != "0" ]; then
+            echo "::error::Refusing to write the tunnel config: ${DROPPED:-?} live edge path block(s) would be dropped or altered (TinkerBelle-n740c)."
+            exit 1
+          fi
 
           # Apply the updated config
           curl -s -X PUT \
@@ -499,7 +511,9 @@ jobs:
             --arg prod_host "$PRODUCTION_HOSTNAME" \
             --arg preview_host "$PREVIEW_HOSTNAME" '
             .result.config.ingress |= map(
-              if .hostname == $prod_host then
+              if (.service | startswith("http_status:")) then
+                .
+              elif .hostname == $prod_host then
                 .service = $prod_svc
               elif .hostname == $preview_host then
                 .service = $preview_svc
@@ -508,6 +522,16 @@ jobs:
               end
             ) | .result.config
           ')
+
+          # EDGE PATH BLOCKS (TinkerBelle-n740c). A rule answered by the edge
+          # (http_status:NNN, e.g. a 403 path block ahead of a host's route)
+          # shares the hostname but is never repointed (the map above skips it).
+          # Fail closed if the payload would drop or alter any live edge block.
+          DROPPED=$(jq -n --argjson cur "$CURRENT_CONFIG" --argjson new "$NEW_CONFIG" '[$cur.result.config.ingress[] | select(.hostname and .path and (.service | startswith("http_status:")))] - [$new.ingress[]] | length')
+          if [ "${DROPPED:-1}" != "0" ]; then
+            echo "::error::Refusing to write the tunnel config: ${DROPPED:-?} live edge path block(s) would be dropped or altered (TinkerBelle-n740c)."
+            exit 1
+          fi
 
           curl -s -X PUT \
             "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/cfd_tunnel/$TUNNEL_ID/configurations" \
