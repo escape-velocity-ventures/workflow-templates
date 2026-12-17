@@ -351,11 +351,42 @@ jobs:
           fi
 
           # Apply the updated config
-          curl -s -X PUT \
+          # VERSION CHECKS (TinkerBelle-n740c). The configurations PUT has no
+          # conditional form, so a concurrent writer is silently overwritten.
+          # This copy cannot take the tunnel write lock (it never clones
+          # TinkerBelle), so it fails closed on any version skew: re-check the
+          # version right before the PUT, and require exactly read+1 after.
+          V=$(echo "$CURRENT_CONFIG" | jq -r '.result.version')
+          # A missing/null version compares equal to itself below, so the PUT
+          # would go out unchecked: refuse BEFORE writing (Cybill on #5/#1036).
+          case "$V" in
+            ''|*[!0-9]*) echo "::error::Tunnel config has no integer version ('$V'); refusing to write (TinkerBelle-n740c)."; exit 1 ;;
+          esac
+          V_NOW=$(curl -s -X GET \
+            "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/cfd_tunnel/$TUNNEL_ID/configurations" \
+            -H "Authorization: Bearer $CF_API_TOKEN" \
+            -H "Content-Type: application/json" | jq -r '.result.version')
+          if [ "$V_NOW" != "$V" ]; then
+            echo "::error::Tunnel config moved v$V -> v$V_NOW since our read; refusing to overwrite it. Re-run (TinkerBelle-n740c)."
+            exit 1
+          fi
+          # The API body is {"config": {...}}. This copy used to send the bare
+          # config, with no "config" key at all, and never checked the result.
+          RESULT=$(curl -s -X PUT \
             "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/cfd_tunnel/$TUNNEL_ID/configurations" \
             -H "Authorization: Bearer $CF_API_TOKEN" \
             -H "Content-Type: application/json" \
-            -d "$NEW_CONFIG" | jq -r 'if .success then "Cloudflare routes updated" else "Failed: \(.errors[0].message)" end'
+            -d "{\"config\": $NEW_CONFIG}")
+          if [ "$(echo "$RESULT" | jq -r '.success')" != "true" ]; then
+            echo "::error::Cloudflare tunnel update failed: $(echo "$RESULT" | jq -r '.errors[0].message')"
+            exit 1
+          fi
+          V_AFTER=$(echo "$RESULT" | jq -r '.result.version')
+          if [ "$V_AFTER" != "$((V + 1))" ]; then
+            echo "::error::Wrote on top of v$V but Cloudflare returned v$V_AFTER (expected v$((V + 1))): another writer wrote in between; one change may be lost. Re-read and verify (TinkerBelle-n740c)."
+            exit 1
+          fi
+          echo "Cloudflare routes updated"
 
           echo "Cutover complete"
 
@@ -533,11 +564,42 @@ jobs:
             exit 1
           fi
 
-          curl -s -X PUT \
+          # VERSION CHECKS (TinkerBelle-n740c). The configurations PUT has no
+          # conditional form, so a concurrent writer is silently overwritten.
+          # This copy cannot take the tunnel write lock (it never clones
+          # TinkerBelle), so it fails closed on any version skew: re-check the
+          # version right before the PUT, and require exactly read+1 after.
+          V=$(echo "$CURRENT_CONFIG" | jq -r '.result.version')
+          # A missing/null version compares equal to itself below, so the PUT
+          # would go out unchecked: refuse BEFORE writing (Cybill on #5/#1036).
+          case "$V" in
+            ''|*[!0-9]*) echo "::error::Tunnel config has no integer version ('$V'); refusing to write (TinkerBelle-n740c)."; exit 1 ;;
+          esac
+          V_NOW=$(curl -s -X GET \
+            "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/cfd_tunnel/$TUNNEL_ID/configurations" \
+            -H "Authorization: Bearer $CF_API_TOKEN" \
+            -H "Content-Type: application/json" | jq -r '.result.version')
+          if [ "$V_NOW" != "$V" ]; then
+            echo "::error::Tunnel config moved v$V -> v$V_NOW since our read; refusing to overwrite it. Re-run (TinkerBelle-n740c)."
+            exit 1
+          fi
+          # The API body is {"config": {...}}. This copy used to send the bare
+          # config, with no "config" key at all, and never checked the result.
+          RESULT=$(curl -s -X PUT \
             "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/cfd_tunnel/$TUNNEL_ID/configurations" \
             -H "Authorization: Bearer $CF_API_TOKEN" \
             -H "Content-Type: application/json" \
-            -d "$NEW_CONFIG" | jq -r 'if .success then "Cloudflare routes rolled back" else "Failed: \(.errors[0].message)" end'
+            -d "{\"config\": $NEW_CONFIG}")
+          if [ "$(echo "$RESULT" | jq -r '.success')" != "true" ]; then
+            echo "::error::Cloudflare tunnel update failed: $(echo "$RESULT" | jq -r '.errors[0].message')"
+            exit 1
+          fi
+          V_AFTER=$(echo "$RESULT" | jq -r '.result.version')
+          if [ "$V_AFTER" != "$((V + 1))" ]; then
+            echo "::error::Wrote on top of v$V but Cloudflare returned v$V_AFTER (expected v$((V + 1))): another writer wrote in between; one change may be lost. Re-read and verify (TinkerBelle-n740c)."
+            exit 1
+          fi
+          echo "Cloudflare routes rolled back"
 
           # Update ConfigMap with the rolled-back slot
           kubectl patch configmap bluegreen-state -n infrastructure \
